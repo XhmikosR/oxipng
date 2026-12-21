@@ -101,7 +101,10 @@ impl Evaluator {
         // Yield to ensure all evaluations are executed
         // This can prevent deadlocks when run within an existing rayon thread pool
         while self.executed.load(Relaxed) < nth {
-            rayon::yield_local();
+            // Outside a pool there's nothing to yield to, so block on the channel instead of spinning
+            if rayon::yield_local().is_none() {
+                break;
+            }
         }
         eval_recv.into_iter().min_by_key(Candidate::cmp_key)
     }
