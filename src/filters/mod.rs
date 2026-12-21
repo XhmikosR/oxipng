@@ -67,8 +67,8 @@ impl RowFilter {
             Self::Sub => {
                 buf.extend_from_slice(&data[0..bpp]);
                 buf.extend(
-                    data.iter()
-                        .skip(bpp)
+                    data[bpp..]
+                        .iter()
                         .zip(data.iter())
                         .map(|(cur, last)| cur.wrapping_sub(*last)),
                 );
@@ -87,11 +87,16 @@ impl RowFilter {
                         .take(bpp)
                         .map(|(cur, &up)| cur.wrapping_sub(up >> 1)),
                 );
-                buf.extend(data.iter().enumerate().skip(bpp).map(|(i, &cur)| {
-                    let left = data[i - bpp];
-                    let up = prev_line[i];
-                    cur.wrapping_sub(((u16::from(left) + u16::from(up)) >> 1) as u8)
-                }));
+                // Zipped slices rather than indexing, to avoid bounds checks
+                buf.extend(
+                    data[bpp..]
+                        .iter()
+                        .zip(data.iter())
+                        .zip(&prev_line[bpp..])
+                        .map(|((cur, &left), &up)| {
+                            cur.wrapping_sub(((u16::from(left) + u16::from(up)) >> 1) as u8)
+                        }),
+                );
             }
             Self::Paeth => {
                 buf.extend(
@@ -100,12 +105,15 @@ impl RowFilter {
                         .take(bpp)
                         .map(|(cur, &up)| cur.wrapping_sub(up)),
                 );
-                buf.extend(data.iter().enumerate().skip(bpp).map(|(i, &cur)| {
-                    let left = data[i - bpp];
-                    let up = prev_line[i];
-                    let left_up = prev_line[i - bpp];
-                    cur.wrapping_sub(paeth_predictor(left, up, left_up))
-                }));
+                buf.extend(
+                    data[bpp..]
+                        .iter()
+                        .zip(data.iter())
+                        .zip(prev_line[bpp..].iter().zip(prev_line))
+                        .map(|((cur, &left), (&up, &left_up))| {
+                            cur.wrapping_sub(paeth_predictor(left, up, left_up))
+                        }),
+                );
             }
         }
     }
@@ -239,16 +247,15 @@ impl RowFilter {
     }
 }
 
+// Same result and tie-breaking as the predictor in the PNG spec, but branchless, which makes
+// the Paeth filter about twice as fast
+#[inline]
 fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
-    let p = i32::from(a) + i32::from(b) - i32::from(c);
-    let pa = (p - i32::from(a)).abs();
-    let pb = (p - i32::from(b)).abs();
-    let pc = (p - i32::from(c)).abs();
-    if pa <= pb && pa <= pc {
-        a
-    } else if pb <= pc {
-        b
-    } else {
-        c
-    }
+    let (a16, b16, c16) = (i16::from(a), i16::from(b), i16::from(c));
+    // With p = a + b - c: pa = |p - a|, pb = |p - b|, pc = |p - c|
+    let pa = (b16 - c16).abs();
+    let pb = (a16 - c16).abs();
+    let pc = (a16 + b16 - 2 * c16).abs();
+    let b_or_c = if pb <= pc { b } else { c };
+    if (pa <= pb) & (pa <= pc) { a } else { b_or_c }
 }
