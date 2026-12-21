@@ -202,45 +202,42 @@ impl RowFilter {
     ) {
         assert!(data.len() >= bpp);
         assert_eq!(data.len(), prev_line.len());
+        // Copy the filtered bytes in, then reconstruct them in place from left to right
         let offset = buf.len();
-        buf.reserve(data.len());
+        buf.extend_from_slice(data);
+        let line = &mut buf[offset..];
+        let prev_line = &prev_line[..line.len()];
         match self {
-            Self::None => {
-                buf.extend_from_slice(data);
-            }
+            Self::None => {}
             Self::Sub => {
-                buf.extend_from_slice(&data[0..bpp]);
-                for i in bpp..data.len() {
-                    let left = buf[offset + i - bpp];
-                    buf.push(data[i].wrapping_add(left));
+                for i in bpp..line.len() {
+                    line[i] = line[i].wrapping_add(line[i - bpp]);
                 }
             }
             Self::Up => {
-                buf.extend(
-                    data.iter()
-                        .zip(prev_line)
-                        .map(|(&cur, &last)| cur.wrapping_add(last)),
-                );
+                for (cur, &up) in line.iter_mut().zip(prev_line) {
+                    *cur = cur.wrapping_add(up);
+                }
             }
             Self::Average => {
-                for (cur, &up) in data.iter().take(bpp).zip(prev_line.iter().take(bpp)) {
-                    buf.push(cur.wrapping_add(up >> 1));
+                for (cur, &up) in line.iter_mut().zip(prev_line).take(bpp) {
+                    *cur = cur.wrapping_add(up >> 1);
                 }
-                for i in bpp..data.len() {
-                    let left = buf[offset + i - bpp];
+                for i in bpp..line.len() {
+                    let left = line[i - bpp];
                     let up = prev_line[i];
-                    buf.push(data[i].wrapping_add(((u16::from(left) + u16::from(up)) >> 1) as u8));
+                    line[i] = line[i].wrapping_add(((u16::from(left) + u16::from(up)) >> 1) as u8);
                 }
             }
             Self::Paeth => {
-                for (cur, &up) in data.iter().take(bpp).zip(prev_line.iter().take(bpp)) {
-                    buf.push(cur.wrapping_add(up));
+                for (cur, &up) in line.iter_mut().zip(prev_line).take(bpp) {
+                    *cur = cur.wrapping_add(up);
                 }
-                for i in bpp..data.len() {
-                    let left = buf[offset + i - bpp];
+                for i in bpp..line.len() {
+                    let left = line[i - bpp];
                     let up = prev_line[i];
                     let left_up = prev_line[i - bpp];
-                    buf.push(data[i].wrapping_add(paeth_predictor(left, up, left_up)));
+                    line[i] = line[i].wrapping_add(paeth_predictor(left, up, left_up));
                 }
             }
         }
