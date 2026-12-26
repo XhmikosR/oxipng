@@ -117,68 +117,59 @@ impl RowFilter {
             return;
         }
 
-        let mut pixels: Vec<_> = data.chunks_exact_mut(bpp).collect();
-        let prev_pixels: Vec<_> = prev_line.chunks_exact(bpp).collect();
-        for i in 0..pixels.len() {
-            if pixels[i].iter().skip(color_bytes).all(|b| *b == 0) {
-                // If the first pixel in the row is transparent, find the next non-transparent pixel and pretend
-                // it is the previous one. This can help improve effectiveness of the Sub and Paeth filters.
-                let prev = match i {
-                    0 => pixels
-                        .iter()
-                        .position(|px| px.iter().skip(color_bytes).any(|b| *b != 0))
-                        .unwrap_or(i),
-                    _ => i - 1,
-                };
+        // Pixels are addressed by byte offset rather than collected into a Vec of slices, as this
+        // runs for every line and filter
+        let num_pixels = data.len() / bpp;
+        // Looks redundant, but the loop is much slower without it
+        let prev_line = &prev_line[..num_pixels * bpp];
+        let is_transparent =
+            |data: &[u8], px: usize| data[px + color_bytes..px + bpp].iter().all(|b| *b == 0);
+        for i in 0..num_pixels {
+            let cur = i * bpp;
+            if !is_transparent(data, cur) {
+                continue;
+            }
+            // If the first pixel in the row is transparent, find the next non-transparent pixel and pretend
+            // it is the previous one. This can help improve effectiveness of the Sub and Paeth filters.
+            let prev = match i {
+                0 => (0..num_pixels)
+                    .map(|p| p * bpp)
+                    .find(|&p| !is_transparent(data, p))
+                    .unwrap_or(cur),
+                _ => cur - bpp,
+            };
 
-                // These assertions help eliminate a few bounds checks in the slice accesses below
-                assert!(prev < pixels.len());
-                assert!(i < prev_pixels.len());
-
-                match self {
-                    Self::None => unreachable!(),
-                    Self::Sub => {
-                        // The code below is roughly equivalent to pixels[i][0..color_bytes].copy_from_slice(&pixels[prev][0..color_bytes]),
-                        // if such a thing was possible to do without violating Rust aliasing rules. See:
-                        // https://users.rust-lang.org/t/problem-borrowing-two-elements-of-vec-mutably/21446/2
-
-                        if prev < i {
-                            let (pixels_head, pixels_tail) = pixels.split_at_mut(prev + 1);
-                            pixels_tail[i - prev - 1][0..color_bytes]
-                                .copy_from_slice(&pixels_head[prev][0..color_bytes]);
-                        } else if prev > i {
-                            let (pixels_head, pixels_tail) = pixels.split_at_mut(i + 1);
-                            pixels_head[i][0..color_bytes]
-                                .copy_from_slice(&pixels_tail[prev - i - 1][0..color_bytes]);
-                        } else {
-                            // If prev == i, we'd be copying the pixels onto themselves, which is useless
-                        }
+            match self {
+                Self::None => unreachable!(),
+                Self::Sub => {
+                    // A no-op if prev == cur
+                    data.copy_within(prev..prev + color_bytes, cur);
+                }
+                Self::Up => {
+                    data[cur..cur + color_bytes]
+                        .copy_from_slice(&prev_line[cur..cur + color_bytes]);
+                }
+                Self::Average => {
+                    for j in 0..color_bytes {
+                        data[cur + j] = match i {
+                            0 => prev_line[cur + j] >> 1,
+                            _ => {
+                                ((u16::from(data[prev + j]) + u16::from(prev_line[cur + j])) >> 1)
+                                    as u8
+                            }
+                        };
                     }
-                    Self::Up => {
-                        pixels[i][0..color_bytes].copy_from_slice(&prev_pixels[i][0..color_bytes]);
-                    }
-                    Self::Average => {
-                        for j in 0..color_bytes {
-                            pixels[i][j] = match i {
-                                0 => prev_pixels[i][j] >> 1,
-                                _ => {
-                                    ((u16::from(pixels[i - 1][j]) + u16::from(prev_pixels[i][j]))
-                                        >> 1) as u8
-                                }
-                            };
-                        }
-                    }
-                    Self::Paeth => {
-                        for j in 0..color_bytes {
-                            pixels[i][j] = match i {
-                                0 => pixels[prev][j].min(prev_pixels[i][j]),
-                                _ => paeth_predictor(
-                                    pixels[i - 1][j],
-                                    prev_pixels[i][j],
-                                    prev_pixels[i - 1][j],
-                                ),
-                            };
-                        }
+                }
+                Self::Paeth => {
+                    for j in 0..color_bytes {
+                        data[cur + j] = match i {
+                            0 => data[prev + j].min(prev_line[cur + j]),
+                            _ => paeth_predictor(
+                                data[prev + j],
+                                prev_line[cur + j],
+                                prev_line[prev + j],
+                            ),
+                        };
                     }
                 }
             }
