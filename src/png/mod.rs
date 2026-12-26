@@ -1,6 +1,6 @@
 use log::warn;
 use rustc_hash::FxHashMap;
-use std::{fs, path::Path, sync::Arc};
+use std::{fs, mem, path::Path, sync::Arc};
 
 use crate::{
     Options, PngResult,
@@ -346,29 +346,35 @@ impl PngImage {
             0
         };
 
+        // Line buffers are reused across rows, swapping instead of reallocating
         let mut prev_line = Vec::new();
+        let mut line_data = Vec::new();
+        let mut best_line = Vec::new();
+        let mut best_line_raw = Vec::new();
         let mut prev_pass: Option<u8> = None;
         // For heuristic strategies, keep track of the actual filter used for each line
         let mut filters_used = Vec::new();
         let mut strategy_evaluator = strategy.evaluator();
         for (i, line) in self.scan_lines(false).enumerate() {
             if prev_pass != line.pass || prev_line.is_empty() {
-                prev_line = vec![0; line.data.len()];
+                prev_line.clear();
+                prev_line.resize(line.data.len(), 0);
                 prev_pass = line.pass;
             }
             // Alpha optimisation may alter the line data, so we need a mutable copy of it
-            let mut line_data = line.data.to_vec();
+            line_data.clear();
+            line_data.extend_from_slice(line.data);
 
             if let FilterStrategy::Basic(filter) = strategy {
                 // Standard filters
                 filter.filter_line(bpp, &mut line_data, &prev_line, &mut output, alpha_bytes);
-                prev_line = line_data;
+                mem::swap(&mut prev_line, &mut line_data);
                 continue;
             } else if let FilterStrategy::Predefined(lines) = &strategy {
                 // Predefined filter for each line
                 let filter = lines.get(i).unwrap_or(&RowFilter::None);
                 filter.filter_line(bpp, &mut line_data, &prev_line, &mut output, alpha_bytes);
-                prev_line = line_data;
+                mem::swap(&mut prev_line, &mut line_data);
                 continue;
             }
 
@@ -378,14 +384,15 @@ impl PngImage {
             if line_data.iter().all(|&x| x == 0) {
                 // Assume None if the line is all zeros
                 best_filter.filter_line(bpp, &mut line_data, &prev_line, &mut output, alpha_bytes);
-                prev_line = line_data;
+                mem::swap(&mut prev_line, &mut line_data);
                 filters_used.push(best_filter);
                 continue;
             }
 
             let line_len = line.data.len() + 1;
-            let mut best_line = vec![0; line_len];
-            let mut best_line_raw = Vec::with_capacity(line.data.len());
+            best_line.clear();
+            best_line.resize(line_len, 0);
+            best_line_raw.clear();
             let offset = output.len();
             let evaluator = strategy_evaluator.as_mut().unwrap();
             evaluator.reset(line_len);
@@ -399,7 +406,7 @@ impl PngImage {
                 output.truncate(offset);
             }
             output.extend_from_slice(&best_line);
-            prev_line = best_line_raw;
+            mem::swap(&mut prev_line, &mut best_line_raw);
             filters_used.push(best_filter);
         }
 
