@@ -100,12 +100,15 @@ impl RowFilter {
                         .take(bpp)
                         .map(|(cur, &up)| cur.wrapping_sub(up)),
                 );
-                buf.extend(data.iter().enumerate().skip(bpp).map(|(i, &cur)| {
-                    let left = data[i - bpp];
-                    let up = prev_line[i];
-                    let left_up = prev_line[i - bpp];
-                    cur.wrapping_sub(paeth_predictor(left, up, left_up))
-                }));
+                buf.extend(
+                    data[bpp..]
+                        .iter()
+                        .zip(data.iter())
+                        .zip(prev_line[bpp..].iter().zip(prev_line))
+                        .map(|((cur, &left), (&up, &left_up))| {
+                            cur.wrapping_sub(paeth_predictor_branchless(left, up, left_up))
+                        }),
+                );
             }
         }
     }
@@ -250,5 +253,38 @@ fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
         b
     } else {
         c
+    }
+}
+
+// Faster than paeth_predictor for filtering, but slower for unfiltering, where each pixel depends
+// on the previous one
+#[inline]
+fn paeth_predictor_branchless(a: u8, b: u8, c: u8) -> u8 {
+    let (a16, b16, c16) = (i16::from(a), i16::from(b), i16::from(c));
+    // With p = a + b - c: pa = |p - a|, pb = |p - b|, pc = |p - c|
+    let pa = (b16 - c16).abs();
+    let pb = (a16 - c16).abs();
+    let pc = (a16 + b16 - 2 * c16).abs();
+    let b_or_c = if pb <= pc { b } else { c };
+    if (pa <= pb) & (pa <= pc) { a } else { b_or_c }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paeth_predictors_match() {
+        for a in 0..=255 {
+            for b in 0..=255 {
+                for c in 0..=255 {
+                    assert_eq!(
+                        paeth_predictor_branchless(a, b, c),
+                        paeth_predictor(a, b, c),
+                        "{a} {b} {c}"
+                    );
+                }
+            }
+        }
     }
 }
